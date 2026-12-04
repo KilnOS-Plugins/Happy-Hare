@@ -75,6 +75,7 @@ class MmuController(MmuFilamentMovement):
         self.has_blobifier = False              # Post load purging macro (like BLOBIFIER)
         self.has_mmu_cutter = False             # Post unload cutting macro (like EREC)
         self.has_toolhead_cutter = False        # Form tip cutting macro (like _MMU_CUT_TIP)
+        self.cut_cold = False                   # The last tip was cut on a cold extruder, for the extraction after it
         self._is_running_test = False           # True while running QA or soak tests
         self._gear_run_current_depth = 0        # Nesting depth of wrap_gear_current(), which locks out changes
         self.p = mmu_machine.params             # Shared Parameters shortcut
@@ -615,6 +616,23 @@ class MmuController(MmuFilamentMovement):
         if gcode_vars is None or 'blade_pos' not in gcode_vars.variables:
             return None
         return gcode_vars.variables
+
+
+    def can_cut_cold(self):
+        """
+        True when the tip macro cuts with a blade after the extruder and declares 'cold_cut' (in the macro or its
+        '<macro>_VARS'), meaning it moves the extruder only when it can extrude. Such a cut, and the extraction
+        after it, need no heat. Tip forming always does
+        """
+        macro_name = self._macro_name(self.p.form_tip_macro)
+        form_macro = self.printer.lookup_object("gcode_macro %s" % macro_name, None)
+        if form_macro is None:
+            return False
+        vars_macro = self.printer.lookup_object("gcode_macro %s_VARS" % macro_name, form_macro)
+        truthy = lambda v: str(v).lower() in ('1', 'true')
+        cutting = self.has_toolhead_cutter or truthy(form_macro.variables.get('use_cutter', 0))
+        cold = truthy(form_macro.variables.get('cold_cut', vars_macro.variables.get('cold_cut', 0)))
+        return cutting and cold and not self.cutter_before_extruder()
 
 
     def cutter_before_extruder(self):

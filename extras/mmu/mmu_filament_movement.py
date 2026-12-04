@@ -2389,6 +2389,33 @@ class MmuFilamentMovement:
 # UNLOAD EXTRUDER LOGIC
 # -----------------------------------------------------------------------------------------------------------
 
+    def _cold_cut_freed(self, synced):
+        """
+        After a cut on a cold extruder, pull back one encoder step with the gear and extruder together: such a synced
+        move needs no heat, and the encoder only sees movement if the blade freed the filament from the cold nozzle
+
+        Args:
+            synced: Whether the extraction moves the gear with the extruder.
+
+        Returns:
+            bool: True when the filament moved, so the extraction can go on without heating.
+        """
+        if not synced:
+            self.log_info("Filament cut cold, but the extruder must pull it out alone: heating to unload")
+            return False
+        if not self.has_encoder():
+            self.log_info("Filament cut cold, but without an encoder the cut can't be confirmed: heating to unload")
+            return False
+        step = self.mmu_unit().p.encoder_move_step_size
+        with self.require_encoder():
+            _, _, measured, _ = self.move_filament("Checking the cold cut freed the filament", -step, motor="gear+extruder")
+        if measured >= self.encoder().movement_min():
+            self.log_info("Filament cut cold and free (encoder %.1fmm of %.1fmm): unloading without heating" % (measured, step))
+            return True
+        self.log_warning("Cold cut not confirmed (encoder %.1fmm of %.1fmm): heating to unload" % (measured, step))
+        return False
+
+
     def _unload_extruder(self, extruder_only=False, validate=True, cut_fragment=0.):
         """
         Extract filament past extruder gear (to end of bowden). Assume that tip has already been formed
@@ -2427,10 +2454,14 @@ class MmuFilamentMovement:
             self.log_debug("Extracting filament from extruder")
             self.set_filament_direction(DIRECTION_UNLOAD)
 
-            self._ensure_safe_extruder_temperature(wait=False)
-
             # Starting assumption that reduces selector movement for type-a MMUs
             synced = self.selector().get_filament_grip_state() == FILAMENT_DRIVE_STATE and not extruder_only
+
+            # The extruder sensor strategy below always pulls with the gear and extruder together
+            can_sync = synced or (self.sensor_manager.has_sensor(SENSOR_EXTRUDER_ENTRY) and not extruder_only)
+            cut_cold, self.cut_cold = self.cut_cold, False
+            if not (cut_cold and self._cold_cut_freed(can_sync)):
+                self._ensure_safe_extruder_temperature(wait=cut_cold)
             if synced:
                 speed = self.p.extruder_sync_unload_speed
                 motor = "gear+extruder"
@@ -3402,8 +3433,14 @@ class MmuFilamentMovement:
         if gcode_macro is None:
             raise MmuError("Filament tip forming macro '%s' not found" % self.p.form_tip_macro)
 
-        with self.wrap_action(ACTION_CUTTING_TIP if self.has_toolhead_cutter else ACTION_FORMING_TIP):
-            self._ensure_safe_extruder_temperature(wait=True)
+        cut_cold = self.can_cut_cold()
+        self.cut_cold = False
+        with self.wrap_action(ACTION_CUTTING_TIP if self.has_toolhead_cutter or cut_cold else ACTION_FORMING_TIP):
+            if cut_cold:
+                # A blade cuts cold filament, so don't wait for heat; the extraction checks that the cut freed it
+                self.cut_cold = not self.toolhead.get_extruder().get_heater().can_extrude
+            else:
+                self._ensure_safe_extruder_temperature(wait=True)
             # A cut before the extruder relies on the gear following the extruder's retract and pushback
             before_extruder = self.cutter_before_extruder()
             sync_intention = False if extruder_only else (True if before_extruder else u.p.sync_form_tip)
