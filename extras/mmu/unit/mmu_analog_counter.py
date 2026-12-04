@@ -96,6 +96,7 @@ class MmuAnalogCounter:
         self._direction = 0         # Of travel through the phase, +1/-1, 0 not yet known
         self._phase_value = None    # The reading the phase was last taken from
         self.last_sample_time = 0.  # Print time of the latest sample received
+        self._listeners = []        # Called with each batch of raw samples (add_sample_listener)
 
         ppins = self.printer.lookup_object('pins')
         self.mcu_adc = ppins.setup_pin('adc', pin)
@@ -114,6 +115,16 @@ class MmuAnalogCounter:
     # Same interface as pulse_counter.MCU_counter
     def setup_callback(self, cb):
         self._callback = cb
+
+    def add_sample_listener(self, fn):
+        """fn(samples) with each batch of raw samples, [(print_time, value), ...] with value a
+        fraction of full scale, until remove_sample_listener(fn). For measurements that need the
+        waveform rather than the count (a calibration timing the wheel's cycles)."""
+        self._listeners.append(fn)
+
+    def remove_sample_listener(self, fn):
+        if fn in self._listeners:
+            self._listeners.remove(fn)
 
     def report_latency(self):
         """Longest time between a movement and its count reaching the host."""
@@ -200,6 +211,8 @@ class MmuAnalogCounter:
                     self.count_time = read_time
             if self.interpolating():
                 self._interpolate(value, read_time)
+        for fn in list(self._listeners):
+            fn(samples)
         if self._callback is not None:
             print_time = samples[-1][0]
             reported = self.position if self.interpolate else self.count
