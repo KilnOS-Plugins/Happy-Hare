@@ -115,6 +115,40 @@ class TestLinearSelectorRelease(LinearReleaseCase):
         self.assertEqual(self.hh.mmu.filament_pos, FILAMENT_POS_LOADED)
         self.assertTrue(gripped and all(gripped), 'every gear move of the load runs gripped')
 
+    def _extract_moves_after(self, grip_state):
+        gate = 1
+        self.hh.place_filament(gate, position=TIP_AT_GATE)
+        self.hh.run_gcode('MMU_PRELOAD GATE=%d' % gate)
+        self.hh.run_gcode('MMU_SELECT GATE=%d' % gate)
+        self.hh.run_gcode('MMU_LOAD')
+        self.assertEqual(self.hh.mmu.filament_pos, FILAMENT_POS_LOADED)
+        if grip_state == FILAMENT_RELEASE_STATE:
+            self.selector.filament_release()     # As after a tip or cut that ends released
+        else:
+            self.selector._grip_state = grip_state  # As after a Klipper restart
+        self.assertEqual(self.selector.get_filament_grip_state(), grip_state)
+        moves = []
+        move_filament = self.hh.mmu.move_filament
+
+        def record(trace, dist, *args, **kwargs):
+            moves.append((trace, kwargs.get('motor', 'gear'), self.selector.get_filament_grip_state()))
+            return move_filament(trace, dist, *args, **kwargs)
+
+        self.hh.mmu.move_filament = record
+        self.hh.run_gcode('MMU_UNLOAD')
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual(self.hh.mmu.filament_pos, FILAMENT_POS_UNLOADED)
+        return [m for m in moves if m[0] == 'Unloading extruder']
+
+    def test_extruder_unload_grips_again_after_a_release(self):
+        # The extruder alone would pull against a carriage that may still press the filament on the gear
+        extract = self._extract_moves_after(FILAMENT_RELEASE_STATE)
+        self.assertEqual(extract, [('Unloading extruder', 'gear+extruder', FILAMENT_DRIVE_STATE)])
+
+    def test_extruder_unload_grips_again_when_the_grip_is_unknown(self):
+        extract = self._extract_moves_after(FILAMENT_UNKNOWN_STATE)
+        self.assertEqual(extract, [('Unloading extruder', 'gear+extruder', FILAMENT_DRIVE_STATE)])
+
     def test_motors_off_forgets_the_grip(self):
         self.hh.run_gcode('MMU_SELECT GATE=1')
         self.hh.run_gcode('MMU_MOTORS_OFF')

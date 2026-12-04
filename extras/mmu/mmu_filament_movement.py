@@ -2454,7 +2454,15 @@ class MmuFilamentMovement:
             self.log_debug("Extracting filament from extruder")
             self.set_filament_direction(DIRECTION_UNLOAD)
 
-            # Starting assumption that reduces selector movement for type-a MMUs
+            # Starting assumption that reduces selector movement for type-a MMUs. A selector with a release
+            # position (the carriage itself grips, e.g. the AD5X IFS) grips again here, whether it released after
+            # the tip or cut or its grip state is unknown (restart, homing, motors off): the extruder alone would
+            # pull against a carriage that may still press the filament on the gear, and a cold cut can only be
+            # checked with the gear and extruder moving together
+            sel = self.selector()
+            if (not extruder_only and sel.get_filament_grip_state() != FILAMENT_DRIVE_STATE
+                    and getattr(getattr(sel, 'p', None), 'selector_release_offset', 0) > 0):
+                sel.filament_drive()
             synced = self.selector().get_filament_grip_state() == FILAMENT_DRIVE_STATE and not extruder_only
 
             # The extruder sensor strategy below always pulls with the gear and extruder together
