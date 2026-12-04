@@ -435,8 +435,18 @@ class MmuCalibrator:
             mmu.log_debug(msg)
 
         if rd != UNCALIBRATED:
-            # Now adjust effected calibrated bowden lengths
-            update_bowdens = updated_gates if mmu_unit.variable_bowden_lengths else [gate]
+            # Now adjust effected calibrated bowden lengths. A bowden length shared by all gates only follows
+            # a rotation_distance shared by all gates: one gate's own change says nothing about the others,
+            # and rescaling the shared length by each gate's change in turn compounds (four gates calibrated
+            # one after another took a 580mm bowden to 458mm)
+            if mmu_unit.variable_bowden_lengths:
+                update_bowdens = updated_gates
+            elif all_gates:
+                update_bowdens = [gate]
+            else:
+                update_bowdens = []
+                if self.get_bowden_length(gate) != UNCALIBRATED:
+                    mmu.log_debug("Shared bowden length kept for %s's own rotation_distance" % target)
             for g in update_bowdens:
                 prev_bowden = self.get_bowden_length(g)
                 if prev_bowden != UNCALIBRATED:
