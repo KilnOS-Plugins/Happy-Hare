@@ -157,6 +157,7 @@ MACRO_FORM_TIP  = "_MMU_FORM_TIP"
 
 # Standard sensor and endstop or pseudo endstop names
 SENSOR_ENCODER           = "encoder"               # Fake Gate endstop using encoder
+SENSOR_ENCODER_STALL     = "encoder_stall"         # Software endstop: the encoder stops following the gear
 SENSOR_SHARED_EXIT       = "mmu_shared_exit"
 SENSOR_EXIT_PREFIX       = "mmu_exit"
 SENSOR_GATE_NONE         = "none"                  # Sensorless gate preload using a fixed move

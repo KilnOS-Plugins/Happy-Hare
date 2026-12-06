@@ -710,6 +710,16 @@ class MmuUnit:
                 # Create one endstop for the first gear stepper, then bind the rest to it
                 add_sensor_endstop(sensor, steppers, shared=True)
 
+        # Each analog encoder's stall endstop, on the gear stepper of the gate(s) it measures
+        for lgate, encoder in enumerate(self.encoders_by_gate):
+            stall = getattr(encoder, 'stall_endstop', None)
+            if stall is None:
+                continue
+            s = self.drives[lgate if self.multigear else 0].mmu_gear_stepper
+            if not s.rail.has_endstop(stall.name):
+                s.rail.add_extra_endstop(None, stall.name, mcu_endstop=stall)
+                logging.info(f"MMU: Created encoder stall endstop {stall.name} on {s.name} for {self.name}")
+
         # Event handlers
         self.printer.register_event_handler('klippy:connect', self.handle_connect)
         self.printer.register_event_handler("mmu:unit_selected", self._handle_unit_selected)

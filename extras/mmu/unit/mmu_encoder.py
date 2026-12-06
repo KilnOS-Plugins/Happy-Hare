@@ -24,6 +24,113 @@ from .mmu_analog_counter import MmuAnalogCounter
 CHECK_MOVEMENT_TIMEOUT = 0.250
 
 
+class MmuEncoderStallEndstop:
+    """
+    A software endstop on an analog encoder: it triggers once the encoder stops following the
+    stepper, the filament held by something in its path. For feeding a strand until it stops
+    against an obstruction in one move, rather than in short moves each checked after it ends.
+
+    The encoder's counts reach the host up to report_latency() after the movement, so the
+    stepper runs on a little past the stop: on top of the detection window, latency x speed.
+    Not for homing to a position.
+
+    Over the last 'window' mm of stepper travel the encoder must have moved at least 'ratio' of
+    it, once it has been seen moving at all ('start' mm): a tip that hasn't reached the encoder
+    yet reads as still. Triggers with reason:
+      'stall' - it moved, then stopped following
+      'still' - no movement after 'still_limit' mm of stepper travel (when set)
+    """
+
+    WINDOW = 4.0        # mm of stepper travel judged at a time
+    RATIO = 0.3         # of the window the encoder must follow
+    START = 2.5         # mm on the encoder before a stall counts
+
+    def __init__(self, encoder):
+        self.encoder = encoder
+        self.printer = encoder.printer
+        self.name = "%s:%s" % (encoder.name, SENSOR_ENCODER_STALL)
+        self.still_limit = None     # Set by the caller before each move: mm, or None
+        self.reason = None          # Of the last trigger
+        self._steppers = []
+        self._completion = None
+        self._trigger_time = None
+        self._history = []          # (print_time, stepper mm, encoder mm) since home_start
+        self._seen_moving = False
+        self._start = None
+
+    # Endstop interface (as MmuVirtualEndstopSensor)
+    def setup_pin(self, pin_type, pin_name):
+        return self
+
+    def add_stepper(self, stepper):
+        if stepper not in self._steppers:
+            self._steppers.append(stepper)
+
+    def get_steppers(self):
+        return list(self._steppers)
+
+    def query_endstop(self, print_time):
+        return False
+
+    def home_start(self, print_time, sample_time, sample_count, rest_time, triggered=True):
+        self._completion = self.printer.get_reactor().completion()
+        self._trigger_time = None
+        self.reason = None
+        self._history = []
+        self._seen_moving = False
+        self._start = (self._stepper_mm(print_time), self._encoder_mm())
+        self.encoder.counter.add_sample_listener(self._samples)
+        return self._completion
+
+    def home_wait(self, home_end_time):
+        self.encoder.counter.remove_sample_listener(self._samples)
+        self._completion = None
+        if self._trigger_time is None:
+            raise self.printer.command_error("No trigger on %s after full movement" % self.name)
+        return self._trigger_time
+
+    # Detection
+    def _stepper_mm(self, print_time):
+        s = self._steppers[0]
+        return s.mcu_to_commanded_position(s.get_past_mcu_position(print_time))
+
+    def _encoder_mm(self):
+        c = self.encoder.counter
+        return (c.position if c.interpolate else c.count) * self.encoder.get_resolution()
+
+    def _samples(self, samples):
+        if self._completion is None or not self._steppers:
+            return
+        t = samples[-1][0]
+        moved = abs(self._stepper_mm(t) - self._start[0])
+        seen = abs(self._encoder_mm() - self._start[1])
+        self._history.append((t, moved, seen))
+        self._judge()
+
+    def _judge(self):
+        t, moved, seen = self._history[-1]
+        if not self._seen_moving:
+            if seen >= self.START:
+                self._seen_moving = True
+            elif self.still_limit is not None and moved >= self.still_limit:
+                self._trigger(t, 'still')
+            return
+        if moved < self.WINDOW:
+            return
+        # The latest point at least a window of stepper travel back
+        for pt, pmoved, pseen in reversed(self._history):
+            if moved - pmoved >= self.WINDOW:
+                if seen - pseen < self.RATIO * (moved - pmoved):
+                    self._trigger(pt, 'stall')
+                return
+
+    def _trigger(self, print_time, reason):
+        self.reason = reason
+        self._trigger_time = print_time
+        self._completion.complete(True)
+        self._completion = None
+
+
 class MmuEncoder:
 
     def __init__(self, config, mmu_unit, params):
@@ -103,6 +210,9 @@ class MmuEncoder:
                     and len(config.getsection(unit_section).getlist('encoder', [])) > 1)
         self.endstop_sensor = MmuVirtualEndstopSensor(config, endstop_sensor_name, None, register=register_as_sensor,
                                                       short_name=not per_gate)
+
+        # Stops a feed where the filament stops (an analog encoder only: see the class)
+        self.stall_endstop = MmuEncoderStallEndstop(self) if analog_pin else None
 
         # Register event handlers
         self.printer.register_event_handler('klippy:connect', self.handle_connect)

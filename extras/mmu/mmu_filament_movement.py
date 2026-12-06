@@ -174,6 +174,7 @@ class MmuFilamentMovement:
     PRELOAD_START_STEPS = 2     # steps without movement before giving up at the start
     PRELOAD_FAST_FRACTION = 0.75 # of the bowden length, less the park margin: a fresh strand's fast feed
     PRELOAD_FAST_STEP = 25.0    # Each fast-feed move (mm), checked on the encoder
+    PRELOAD_STILL_LIMIT = 50.0  # mm fed into a fresh strand that the encoder never sees move
 
     def _preload_stall_step(self):
         """
@@ -183,6 +184,54 @@ class MmuFilamentMovement:
         """
         fine = 3. * self.encoder().min_measurable() if self.has_encoder() else self.PRELOAD_STALL_STEP
         return min(self.PRELOAD_STALL_STEP, max(self.PRELOAD_MIN_STEP, fine))
+
+    def _encoder_stall_endstop(self, gate):
+        """The gate's encoder stall endstop (an analog encoder), or None"""
+        if not self.has_encoder():
+            return None
+        stall = getattr(self.mmu_unit().encoder_for(gate), 'stall_endstop', None)
+        if stall is None or not self.drive(gate).has_endstop(stall.name):
+            return None
+        return stall
+
+    def _feed_until_stopped(self, gate, stall, feed_limit, at_stop_ok=False, further_limit=None):
+        """
+        _feed_until_stalled() in one move: home on the gate encoder's stall endstop, which ends
+        the move once the encoder stops following the gear. Same rules: a stall only counts once
+        the strand has been seen moving; with at_stop_ok no movement in the first
+        PRELOAD_START_STEPS steps is the stop, otherwise PRELOAD_STILL_LIMIT of it is an error;
+        still moving at feed_limit, it feeds on to further_limit. Returns the distance fed.
+        """
+        still = self.PRELOAD_START_STEPS * self._preload_stall_step() if at_stop_ok \
+            else self.PRELOAD_STILL_LIMIT
+        fed, limit = 0., feed_limit
+        while True:
+            stall.still_limit = still
+            actual, homed, _, _ = self.move_filament(
+                "Preload feed until stopped", limit - fed, homing_move=1,
+                endstop_name=stall.name, wait=True)
+            fed += actual
+            if homed and stall.reason == 'stall':
+                self.log_debug("Gate %d stopped after feeding %.1fmm" % (gate, fed))
+                return fed
+            if homed and stall.reason == 'still':
+                if at_stop_ok:
+                    self.log_debug("Gate %d was already at the stop (no movement in %.1fmm)" % (gate, fed))
+                    return fed
+                self.gate_maps.set_gate_status(gate, GATE_UNKNOWN)
+                self.set_filament_pos_state(FILAMENT_POS_UNKNOWN)
+                raise MmuError("Gate %d: the encoder saw no movement after feeding %.1fmm" % (gate, fed),
+                               hint="Check the gear grips the filament from gate %d" % gate)
+            if further_limit and further_limit > limit:
+                self.log_info("Gate %d's filament was further back than its park position, "
+                              "feeding on until it stops at the toolhead..." % gate)
+                limit, further_limit, still = further_limit, None, None
+                continue
+            break
+        self.gate_maps.set_gate_status(gate, GATE_UNKNOWN)
+        self.set_filament_pos_state(FILAMENT_POS_UNKNOWN)
+        raise MmuError("Gate %d did not stop at the toolhead within %.1fmm" % (gate, fed),
+                       hint="Check the bowden length for gate %d and that the toolhead path is occupied" % gate)
 
     def _preload_fast_feed(self, gate, bowden_length, margin):
         """
@@ -366,10 +415,15 @@ class MmuFilamentMovement:
                 self.move_filament("Parking above toolhead", -margin)
             else:
                 self.log_always("Preloading gate %d until it stops at the toolhead..." % gate)
-                fast, moved = (0., False) if parked else self._preload_fast_feed(gate, bowden_length, margin)
-                self._feed_until_stalled(gate, feed_limit - fast, at_stop_ok=parked,
-                                         further_limit=to_sensor * 1.2 + u.p.toolhead_homing_max - fast,
-                                         seen_moving=moved)
+                further = to_sensor * 1.2 + u.p.toolhead_homing_max
+                stall = self._encoder_stall_endstop(gate)
+                if stall is not None:
+                    self._feed_until_stopped(gate, stall, feed_limit, at_stop_ok=parked,
+                                             further_limit=further)
+                else:
+                    fast, moved = (0., False) if parked else self._preload_fast_feed(gate, bowden_length, margin)
+                    self._feed_until_stalled(gate, feed_limit - fast, at_stop_ok=parked,
+                                             further_limit=further - fast, seen_moving=moved)
                 self.move_filament("Parking above toolhead", -margin)
             self.set_filament_pos_state(FILAMENT_POS_UNLOADED)
 
