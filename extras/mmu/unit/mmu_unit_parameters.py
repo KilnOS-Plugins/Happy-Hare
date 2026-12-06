@@ -461,6 +461,9 @@ class MmuUnitParameters(TunableParametersBase):
         ParamSpec('autotune_bowden_length',           'int',       0, section="AUTOTUNE", limits=dict(minval=0, maxval=1)),
         ParamSpec('skip_cal_encoder',                 'int',       0, section="AUTOTUNE", limits=dict(minval=0, maxval=1)),
         ParamSpec('autotune_encoder',                 'int',       0, section="AUTOTUNE", limits=dict(minval=0, maxval=1), hidden=True),
+        # A line added to the "Calibration steps are not complete" warning: how to calibrate
+        # this kind of unit when it has its own way
+        ParamSpec('calibration_hint',                 'str',      '', section="AUTOTUNE", hidden=True),
 
         # Optional
         ParamSpec('startup_home_selector',            'int',       0, section="OPTIONAL", limits=dict(minval=0, maxval=1)),

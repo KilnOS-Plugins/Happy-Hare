@@ -844,6 +844,8 @@ class MmuCalibrator:
                 sufficiently_calibrated = False
             if omsg:
                 msg += "\nOptional (handled by autocal/autotune):%s" % omsg
+            if u.p.calibration_hint:
+                msg += "\n%s" % u.p.calibration_hint
             if not silent:
                 if silent is None: # Bootup/status use case to avoid looking like error
                     mmu.log_warning(msg)
