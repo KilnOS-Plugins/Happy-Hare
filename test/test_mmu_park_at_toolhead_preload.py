@@ -267,6 +267,20 @@ class ParkAtToolheadPreloadTestCase(unittest.TestCase):
             self.assertAlmostEqual(self.mmu._preload_stall_step(), step)
         del encoder.min_measurable
 
+    def test_ejecting_another_gate_keeps_the_loaded_one_loaded(self):
+        self.load_gate(0)
+        self.hh.place_filament(2, position=TIP_AT_GATE)
+        self.hh.run_gcode('MMU_PRELOAD GATE=2')
+        self.assertTrue(self.mmu.gate_parked_at_toolhead[2])
+
+        self.hh.run_gcode('MMU_EJECT GATE=2')
+
+        self.assertEqual(self.hh.errors, [])
+        self.assertEqual(self.mmu.gate_selected, 0)
+        self.assertEqual(self.mmu.filament_pos, FILAMENT_POS_LOADED)
+        self.assertFalse(self.mmu.gate_parked_at_toolhead[2])
+        self.assertLess(self.fil.tip[2], 100.)       # back at its inlet
+
     def test_a_fine_encoder_stops_a_stalled_strand_within_a_few_mm(self):
         self.load_gate(0)
         self.hh.place_filament(2, position=TIP_AT_GATE)
