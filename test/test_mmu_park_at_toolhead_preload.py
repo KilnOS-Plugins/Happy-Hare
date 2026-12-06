@@ -277,7 +277,67 @@ class ParkAtToolheadPreloadTestCase(unittest.TestCase):
 
         self.assertEqual(self.hh.errors, [])
         steps = [d for g, d, r in self.fil.history if g == 2 and d > 0]
-        self.assertTrue(all(abs(d - 5.0) < 1e-6 or d < 5.0 for d in steps), steps)
+        # The fast feed most of the way, then the short steps
+        n = int(-(-self.fast_feed() // self.mmu.PRELOAD_FAST_STEP))
+        self.assertAlmostEqual(sum(steps[:n]), self.fast_feed(), places=1)
+        self.assertTrue(all(abs(d - 5.0) < 1e-6 or d < 5.0 for d in steps[n:]), steps)
+        self.assertAlmostEqual(self.fil.tip[2], self.combiner - self.margin, places=1)
+
+    def fast_feed(self, bowden=None):
+        bowden = bowden or self.unit.calibrator.get_bowden_length()
+        return bowden * self.mmu.PRELOAD_FAST_FRACTION - self.margin
+
+    def fast_leg_stops_short(self, start, bowden_scale=1.):
+        self.load_gate(0)
+        self.hh.place_filament(2, position=start)
+        cal = self.unit.calibrator
+        real = cal.get_bowden_length
+        cal.get_bowden_length = lambda gate=None: real(gate) * bowden_scale
+        self.addCleanup(setattr, cal, 'get_bowden_length', real)
+        self.fil.history.clear()
+        clipped = []
+        advance = self.fil.advance
+        def watch(gate, delta, reason=''):
+            before = self.stall_feeds
+            tip = advance(gate, delta, reason)
+            clipped.append(self.stall_feeds > before)
+            return tip
+        self.fil.advance = watch
+
+        self.hh.run_gcode('MMU_PRELOAD GATE=2')
+
+        self.assertEqual(self.hh.errors, [])
+        legs = [(d, c) for (g, d, r), c in zip(self.fil.history, clipped) if g == 2]
+        fast = self.fast_feed(real() * bowden_scale)
+        n = int(-(-fast // self.mmu.PRELOAD_FAST_STEP))
+        self.assertAlmostEqual(sum(d for d, c in legs[:n]), fast, places=1)
+        self.assertFalse(any(c for d, c in legs[:n]), "the fast feed reached the combiner")
+        self.assertAlmostEqual(self.fil.tip[2], self.combiner - self.margin, places=1)
+
+    def test_the_fast_feed_stops_short_of_the_combiner(self):
+        self.fast_leg_stops_short(TIP_AT_GATE)
+
+    def test_the_fast_feed_stops_short_with_a_bowden_length_20_percent_long(self):
+        self.fast_leg_stops_short(TIP_AT_GATE, bowden_scale=1.2)
+
+    def test_the_fast_feed_stops_short_of_a_strand_pushed_in_further(self):
+        self.fast_leg_stops_short(TIP_AT_GATE + 100.)
+
+    def test_a_strand_already_near_the_combiner_pushes_one_fast_move_at_most(self):
+        """Not known to be parked (a fresh install with strands left in their tubes), it starts
+        just short of the combiner: the fast feed stops at its first stalled move."""
+        self.load_gate(0)
+        self.hh.place_filament(2, position=self.combiner - 10.)
+        self.fil.history.clear()
+        self.stall_feeds = 0
+
+        self.hh.run_gcode('MMU_PRELOAD GATE=2')
+
+        self.assertEqual(self.hh.errors, [])
+        fed = [d for g, d, r in self.fil.history if g == 2 and d > 0]
+        # 10mm free, the rest of that fast move and the next against the stop, one short step
+        self.assertLessEqual(self.stall_feeds, 3, fed)
+        self.assertLessEqual(sum(fed), 10. + 15. + 25. + 5. + 0.1, fed)
         self.assertAlmostEqual(self.fil.tip[2], self.combiner - self.margin, places=1)
 
     def test_no_stall_within_the_feed_limit_is_an_error_not_a_park(self):
